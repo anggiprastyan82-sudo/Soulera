@@ -6,10 +6,15 @@ import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { BUSINESS_CATEGORIES } from '../../lib/defaultCatalog';
 import { slugify } from '../../lib/utils';
 import { ImagePickerField } from '../ImagePickerField';
+import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { PWAInstallButton } from '../PWAInstall';
 import { useToast } from '../Toast';
 
-export const SettingsModule: React.FC = () => {
+interface SettingsModuleProps {
+  onAfterLogout?: () => void;
+}
+
+export const SettingsModule: React.FC<SettingsModuleProps> = ({ onAfterLogout }) => {
   const { firebaseUser, workspace, getLimits, refreshUserData, logout } = useAuth();
   const { showToast } = useToast();
   const [name, setName] = useState(workspace?.name || '');
@@ -19,6 +24,7 @@ export const SettingsModule: React.FC = () => {
   const [address, setAddress] = useState(workspace?.address || '');
   const [logoUrl, setLogoUrl] = useState(workspace?.logoUrl || '');
   const [saving, setSaving] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   const limits = getLimits();
 
@@ -126,13 +132,22 @@ export const SettingsModule: React.FC = () => {
           <PWAInstallButton compact />
           <button
             type="button"
-            onClick={logout}
-            className="px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold cursor-pointer"
+            onClick={() => setLogoutModalOpen(true)}
+            className="px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold hover:bg-[#FEE2E2] cursor-pointer"
           >
             Keluar dari Akun
           </button>
         </div>
       </div>
+
+      <LogoutConfirmModal
+        open={logoutModalOpen}
+        onClose={() => setLogoutModalOpen(false)}
+        onConfirm={async () => {
+          await logout();
+          onAfterLogout?.();
+        }}
+      />
     </div>
   );
 };

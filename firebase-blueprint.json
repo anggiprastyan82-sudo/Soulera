@@ -8,9 +8,12 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "maxLength": 200 },
         "displayName": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 120 },
         "photoURL": { "type": "string", "maxLength": 200000 },
-        "role": { "type": "string", "enum": ["super_admin", "business_owner", "staff"] },
+        "role": { "type": "string", "enum": ["super_admin", "business_owner", "staff", "user"] },
         "status": { "type": "string", "enum": ["active", "suspended"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "onboardingCompleted": { "type": "boolean" },
         "activeWorkspaceId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -1,4 +1,4 @@
-export type UserRole = 'super_admin' | 'business_owner' | 'staff';
+export type UserRole = 'super_admin' | 'business_owner' | 'staff' | 'user';
 export type AccountStatus = 'active' | 'suspended';
 export type SubscriptionStatus = 'free' | 'pending' | 'active' | 'expired' | 'cancelled';
 export type BillingPeriod = 'monthly' | 'yearly';
@@ -72,9 +72,12 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
+  fullName?: string;
   photoURL?: string;
   role: UserRole;
   status: AccountStatus;
+  accountStatus?: AccountStatus;
+  onboardingCompleted?: boolean;
   activeWorkspaceId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;

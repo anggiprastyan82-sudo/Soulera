@@ -18,6 +18,7 @@ import { db, handleFirestoreError, OperationType, SOULERA_LOGO_URL } from '../..
 import { formatDateID, formatNumber, formatRupiah } from '../../lib/utils';
 import { Invoice, PaymentRecord, PlatformSettings, SubscriptionRecord, UserProfile, Workspace } from '../../types';
 import { useToast } from '../Toast';
+import { LogoutConfirmModal } from '../LogoutConfirmModal';
 import { PackageManagement } from './PackageManagement';
 import { PaymentAdminModule } from './PaymentAdminModule';
 
@@ -35,16 +36,19 @@ interface AdminLayoutProps {
   initialTab?: AdminTab;
   onGoHome: () => void;
   onGoMerchant: () => void;
+  onAfterLogout: () => void;
 }
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({
   initialTab = 'overview',
   onGoHome,
   onGoMerchant,
+  onAfterLogout,
 }) => {
-  const { isSuperAdmin, platformSettings, refreshPlatformSettings, logout } = useAuth();
+  const { firebaseUser, isSuperAdmin, platformSettings, refreshPlatformSettings, logout } = useAuth();
   const { showToast } = useToast();
   const [tab, setTab] = useState<AdminTab>(initialTab);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -104,9 +108,17 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   }, [workspaces, invoices, v2Payments]);
 
   const toggleUserStatus = async (u: UserProfile) => {
-    const next = u.status === 'active' ? 'suspended' : 'active';
+    if (u.uid === firebaseUser?.uid) {
+      showToast('Tidak dapat menonaktifkan akun Super Admin yang sedang digunakan.', 'error');
+      return;
+    }
+    const next = (u.accountStatus || u.status) === 'active' ? 'suspended' : 'active';
     try {
-      await updateDoc(doc(db, 'users', u.uid), { status: next, updatedAt: serverTimestamp() });
+      await updateDoc(doc(db, 'users', u.uid), {
+        status: next,
+        accountStatus: next,
+        updatedAt: serverTimestamp(),
+      });
       showToast(`Status akun ${u.email} diubah ke ${next}.`);
       await loadAdminData();
     } catch (err) {
@@ -196,8 +208,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <button type="button" onClick={onGoMerchant} className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-white/80 hover:bg-white/10 cursor-pointer">
             <ArrowLeft className="w-4 h-4" /> Dashboard Merchant
           </button>
-          <button type="button" onClick={logout} className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[#FCA5A5] hover:bg-white/10 cursor-pointer">
-            <LogOut className="w-4 h-4" /> Keluar
+          <button
+            type="button"
+            onClick={() => setLogoutModalOpen(true)}
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-[#FCA5A5] hover:bg-white/10 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" /> Logout
           </button>
         </div>
       </aside>
@@ -221,9 +237,19 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <span className="hidden lg:inline text-sm font-semibold text-[#0F1F18]">
             SOULERA Dev Admin Console
           </span>
-          <button type="button" onClick={onGoHome} className="text-xs font-semibold text-[#0D4A35] hover:underline whitespace-nowrap shrink-0 cursor-pointer">
-            Lihat Landing Page
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <button type="button" onClick={onGoHome} className="hidden sm:inline text-xs font-semibold text-[#0D4A35] hover:underline whitespace-nowrap cursor-pointer">
+              Lihat Landing Page
+            </button>
+            <button
+              type="button"
+              onClick={() => setLogoutModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold hover:bg-[#FEE2E2] cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Logout
+            </button>
+          </div>
         </header>
 
         <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
@@ -312,27 +338,35 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EEF2F0]">
-                      {filteredUsers.map((u) => (
-                        <tr key={u.uid}>
-                          <td className="py-3 px-4">
-                            <p className="font-semibold text-[#0F1F18]">{u.displayName}</p>
-                            <p className="text-xs text-[#7B8E85]">{u.email}</p>
-                          </td>
-                          <td className="py-3 px-4 text-xs font-mono">{u.role}</td>
-                          <td className={`py-3 px-4 text-xs font-semibold ${u.status === 'active' ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
-                            {u.status}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => toggleUserStatus(u)}
-                              className="text-xs font-semibold text-[#0D4A35] hover:underline cursor-pointer"
-                            >
-                              {u.status === 'active' ? 'Suspend' : 'Aktifkan'}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredUsers.map((u) => {
+                        const effectiveStatus = u.accountStatus || u.status;
+                        const isSelf = u.uid === firebaseUser?.uid;
+                        return (
+                          <tr key={u.uid}>
+                            <td className="py-3 px-4">
+                              <p className="font-semibold text-[#0F1F18]">{u.fullName || u.displayName}</p>
+                              <p className="text-xs text-[#7B8E85]">{u.email}</p>
+                            </td>
+                            <td className="py-3 px-4 text-xs font-mono">{u.role}</td>
+                            <td className={`py-3 px-4 text-xs font-semibold ${effectiveStatus === 'active' ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                              {effectiveStatus}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {isSelf ? (
+                                <span className="text-xs text-[#7B8E85]">Akun Aktif</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleUserStatus(u)}
+                                  className="text-xs font-semibold text-[#0D4A35] hover:underline cursor-pointer"
+                                >
+                                  {effectiveStatus === 'active' ? 'Suspend' : 'Aktifkan'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -428,6 +462,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           )}
         </main>
       </div>
+      <LogoutConfirmModal
+        open={logoutModalOpen}
+        onClose={() => setLogoutModalOpen(false)}
+        isAdmin
+        onConfirm={async () => {
+          await logout();
+          onAfterLogout();
+        }}
+      />
     </div>
   );
 };

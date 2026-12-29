@@ -71,16 +71,35 @@ service cloud.firestore {
         );
     }
 
+    // Checks workspace ownership including pending documents created inside the same writeBatch
+    function isWorkspaceOwnerCreate(workspaceId) {
+      return isSignedIn() &&
+        isValidId(workspaceId) && (
+          isWorkspaceOwner(workspaceId) ||
+          (
+            existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+            getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid
+          )
+        );
+    }
+
     // ---------- Validation Blueprints ----------
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'status', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'fullName', 'photoURL', 'role',
+          'status', 'accountStatus', 'onboardingCompleted', 'activeWorkspaceId',
+          'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.uid) &&
         isStr(data.email, 3, 200) &&
         isStr(data.displayName, 1, 120) &&
+        isOptStr(data, 'fullName', 120) &&
         isOptStr(data, 'photoURL', 250000) &&
-        data.role in ['super_admin', 'business_owner', 'staff'] &&
+        data.role in ['super_admin', 'business_owner', 'staff', 'user'] &&
         data.status in ['active', 'suspended'] &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended']) &&
+        isOptBool(data, 'onboardingCompleted') &&
         isOptStr(data, 'activeWorkspaceId', 128);
     }
 
@@ -531,7 +550,9 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         request.auth.uid == userId &&
         incoming().status == 'active' &&
+        (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
         (
+          incoming().role == 'user' ||
           incoming().role == 'business_owner' ||
           incoming().role == 'staff' ||
           (incoming().role == 'super_admin' && isSuperAdmin())
@@ -543,7 +564,11 @@ service cloud.firestore {
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'activeWorkspaceId', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'fullName', 'photoURL', 'activeWorkspaceId',
+            'onboardingCompleted', 'accountStatus', 'updatedAt'
+          ]) &&
+          (!('accountStatus' in incoming().diff(existing()).affectedKeys()) || incoming().accountStatus == existing().status)
         )
       );
       allow delete: if isSuperAdmin();
@@ -588,7 +613,7 @@ service cloud.firestore {
       allow create: if isValidId(memberId) && isSignedIn() &&
         isValidMember(incoming()) && (
           isSuperAdmin() ||
-          isWorkspaceOwner(incoming().workspaceId)
+          isWorkspaceOwnerCreate(incoming().workspaceId)
         );
       allow update: if isValidId(memberId) && isSignedIn() &&
         isValidMember(incoming()) && (
@@ -750,7 +775,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
       allow create: if isValidId(outletId) && isSignedIn() &&
         isValidOutlet(incoming()) &&
-        isWorkspaceOwner(incoming().workspaceId);
+        isWorkspaceOwnerCreate(incoming().workspaceId);
       allow update: if isValidId(outletId) && isSignedIn() && isValidOutlet(incoming()) && (
         isSuperAdmin() ||
         (
@@ -774,7 +799,7 @@ service cloud.firestore {
         isValidWebsite(incoming()) &&
         incoming().id == workspaceId &&
         incoming().workspaceId == workspaceId &&
-        isWorkspaceOwner(workspaceId);
+        isWorkspaceOwnerCreate(workspaceId);
       allow update: if isValidId(workspaceId) && isSignedIn() && isValidWebsite(incoming()) && (
         isSuperAdmin() ||
         (
@@ -835,7 +860,7 @@ service cloud.firestore {
           incoming().userId == request.auth.uid &&
           incoming().subscriptionStatus == 'free' &&
           incoming().packageId == 'free' &&
-          isWorkspaceOwner(incoming().workspaceId)
+          isWorkspaceOwnerCreate(incoming().workspaceId)
         )
       );
       allow update: if isValidId(subscriptionId) && isSignedIn() && isValidSubscription(incoming()) && isSuperAdmin();
@@ -974,7 +999,7 @@ service cloud.firestore {
             incoming().user_id == request.auth.uid &&
             incoming().action == 'free_created' &&
             incoming().plan_id == 'free' &&
-            isWorkspaceOwner(incoming().workspace_id)
+            isWorkspaceOwnerCreate(incoming().workspace_id)
           )
         );
       allow update, delete: if false;

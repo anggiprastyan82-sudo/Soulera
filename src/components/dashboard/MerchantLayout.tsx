@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   BarChart3,
   Boxes,
+  ChevronDown,
   CreditCard,
   FileText,
   Globe,
@@ -16,6 +17,7 @@ import {
   ShoppingCart,
   Tags,
   Truck,
+  User,
   Users,
   X,
   ExternalLink,
@@ -41,6 +43,7 @@ import { ReportsModule } from './ReportsModule';
 import { WebsiteBuilderModule } from './WebsiteBuilderModule';
 import { SubscriptionModule } from './SubscriptionModule';
 import { SettingsModule } from './SettingsModule';
+import { LogoutConfirmModal } from '../LogoutConfirmModal';
 
 type DashTab =
   | 'overview'
@@ -63,6 +66,7 @@ interface MerchantLayoutProps {
   onGoHome: () => void;
   onGoAdmin: () => void;
   onOpenStorefront: (slug: string) => void;
+  onAfterLogout: () => void;
 }
 
 const NAV_ITEMS: { id: DashTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -87,10 +91,24 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
   onGoHome,
   onGoAdmin,
   onOpenStorefront,
+  onAfterLogout,
 }) => {
   const { firebaseUser, profile, workspace, isSuperAdmin, hasFeature, logout } = useAuth();
   const [tab, setTab] = useState<DashTab>(initialTab);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [logoutModalOpen, setLogoutModalOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, []);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -195,11 +213,11 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
         <div className="p-3 border-t border-[#EEF2F0]">
           <button
             type="button"
-            onClick={logout}
+            onClick={() => setLogoutModalOpen(true)}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            Keluar
+            Logout
           </button>
         </div>
       </aside>
@@ -243,6 +261,23 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
                 </button>
               )}
             </nav>
+            <div className="p-3 border-t border-[#EEF2F0]">
+              <div className="px-3 py-2 mb-1">
+                <p className="text-xs font-semibold text-[#0F1F18] truncate">{profile?.fullName || profile?.displayName || 'Pengguna'}</p>
+                <p className="text-[11px] text-[#7B8E85] truncate">{firebaseUser.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setLogoutModalOpen(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                Logout
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -262,8 +297,7 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
             <span className="text-sm font-semibold text-[#0F1F18] truncate">{workspace.name}</span>
             <span className="hidden sm:inline text-xs text-[#7B8E85]">· {workspace.currentPlanName || 'FREE'}</span>
           </div>
-          <div className="flex items-center gap-3 shrink-0 text-xs text-[#4A5D54]">
-            <span className="hidden sm:inline truncate max-w-[180px]">{profile?.displayName || firebaseUser.email}</span>
+          <div className="flex items-center gap-2.5 shrink-0 text-xs text-[#4A5D54]">
             <button
               type="button"
               onClick={() => setTab('subscription')}
@@ -271,6 +305,55 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
             >
               Paket
             </button>
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="flex items-center gap-1.5 pl-2 pr-2.5 py-1.5 rounded-lg border border-[#DCE3DF] bg-white hover:bg-[#F6F8F7] text-[#0F1F18] font-medium cursor-pointer"
+                aria-label="Menu akun"
+              >
+                <div className="w-5 h-5 rounded-full bg-[#0D4A35] text-white flex items-center justify-center shrink-0">
+                  <User className="w-3 h-3" />
+                </div>
+                <span className="hidden sm:inline truncate max-w-[140px]">
+                  {profile?.fullName || profile?.displayName || firebaseUser.email}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#7B8E85]" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 bg-white border border-[#DCE3DF] rounded-xl shadow-lg py-1.5 z-50">
+                  <div className="px-3.5 py-2 border-b border-[#EEF2F0]">
+                    <p className="text-xs font-semibold text-[#0F1F18] truncate">
+                      {profile?.fullName || profile?.displayName || 'Pengguna SOULERA'}
+                    </p>
+                    <p className="text-[11px] text-[#7B8E85] truncate">{firebaseUser.email}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      handleSelectTab('settings');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#0F1F18] hover:bg-[#F6F8F7] cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#4A5D54]" />
+                    Pengaturan Akun
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setLogoutModalOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Logout
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -361,7 +444,7 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
           {(tab === 'subscription' || tab === 'invoices') && (
             <SubscriptionModule mode={tab} />
           )}
-          {tab === 'settings' && <SettingsModule />}
+          {tab === 'settings' && <SettingsModule onAfterLogout={onAfterLogout} />}
         </main>
       </div>
 
@@ -385,6 +468,15 @@ export const MerchantLayout: React.FC<MerchantLayoutProps> = ({
           );
         })}
       </nav>
+
+      <LogoutConfirmModal
+        open={logoutModalOpen}
+        onClose={() => setLogoutModalOpen(false)}
+        onConfirm={async () => {
+          await logout();
+          onAfterLogout();
+        }}
+      />
     </div>
   );
 };

@@ -7,7 +7,8 @@ import {
   signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { ArrowLeft, Mail, Lock, User } from 'lucide-react';
+import { ArrowLeft, Loader2, Lock, Mail, User } from 'lucide-react';
+import { useAuth, UserContextResult } from '../context/AuthContext';
 import { auth, googleProvider, SOULERA_LOGO_URL } from '../lib/firebase';
 import { getFirebaseFriendlyError } from '../lib/utils';
 import { useToast } from './Toast';
@@ -15,62 +16,105 @@ import { useToast } from './Toast';
 interface AuthPageProps {
   initialMode: 'login' | 'register';
   onBack: () => void;
-  onSuccess: () => void;
+  onSuccess: (result: UserContextResult) => void;
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSuccess }) => {
+  const { ensureUserProfile, authError, clearAuthError } = useAuth();
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingStep, setLoadingStep] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [resetSent, setResetSent] = useState(false);
   const { showToast } = useToast();
 
+  const displayedError = errorMsg || authError || '';
+
+  const resetErrors = () => {
+    setErrorMsg('');
+    clearAuthError();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg('');
+    if (loading) return;
+    resetErrors();
     setLoading(true);
     try {
       if (mode === 'forgot') {
+        setLoadingStep('Mengirim email reset...');
         await sendPasswordResetEmail(auth, email.trim());
         setResetSent(true);
         showToast('Tautan reset password telah dikirim ke email Anda.');
       } else if (mode === 'register') {
-        if (!displayName.trim()) throw new Error('Nama lengkap wajib diisi.');
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        await updateProfile(cred.user, { displayName: displayName.trim() });
+        const cleanName = displayName.trim();
+        const cleanEmail = email.trim();
+        if (!cleanName) throw new Error('Nama lengkap wajib diisi.');
+        if (password.length < 6) throw new Error('Password minimal 6 karakter.');
+
+        setLoadingStep('Membuat akun...');
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+
         try {
-          await sendEmailVerification(cred.user);
+          await updateProfile(cred.user, { displayName: cleanName });
         } catch {
-          // non-blocking
+          // non-blocking, fullName still saved directly to Firestore below
         }
-        showToast('Akun berhasil dibuat! Email verifikasi telah dikirim.');
-        onSuccess();
+
+        // Send verification email without blocking account initialization
+        sendEmailVerification(cred.user).catch(() => {});
+
+        setLoadingStep('Menyiapkan profil akun...');
+        const result = await ensureUserProfile(cred.user, cleanName);
+        if (result.suspended) {
+          setErrorMsg('Akun Anda sedang dinonaktifkan (suspended). Silakan hubungi admin SOULERA.');
+          return;
+        }
+        showToast('Akun berhasil dibuat! Lanjutkan ke pengaturan bisnis Anda.');
+        onSuccess(result);
       } else {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        setLoadingStep('Memverifikasi login...');
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        setLoadingStep('Memuat profil & workspace...');
+        const result = await ensureUserProfile(cred.user);
+        if (result.suspended) {
+          setErrorMsg('Akun Anda sedang dinonaktifkan (suspended). Silakan hubungi admin SOULERA.');
+          return;
+        }
         showToast('Berhasil masuk ke SOULERA.');
-        onSuccess();
+        onSuccess(result);
       }
     } catch (err) {
       setErrorMsg(getFirebaseFriendlyError(err));
     } finally {
       setLoading(false);
+      setLoadingStep('');
     }
   };
 
   const handleGoogle = async () => {
-    setErrorMsg('');
+    if (loading) return;
+    resetErrors();
     setLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      setLoadingStep('Menghubungkan akun Google...');
+      const cred = await signInWithPopup(auth, googleProvider);
+      setLoadingStep('Memuat profil & workspace...');
+      const result = await ensureUserProfile(cred.user);
+      if (result.suspended) {
+        setErrorMsg('Akun Anda sedang dinonaktifkan (suspended). Silakan hubungi admin SOULERA.');
+        return;
+      }
       showToast('Berhasil masuk dengan Google.');
-      onSuccess();
+      onSuccess(result);
     } catch (err) {
       setErrorMsg(getFirebaseFriendlyError(err));
     } finally {
       setLoading(false);
+      setLoadingStep('');
     }
   };
 
@@ -103,7 +147,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSucce
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4A5D54] hover:text-[#0F1F18] mb-8 cursor-pointer"
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4A5D54] hover:text-[#0F1F18] mb-8 disabled:opacity-50 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             Kembali ke Beranda
@@ -130,9 +175,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSucce
                 : 'Masukkan email terdaftar untuk menerima tautan reset.'}
             </p>
 
-            {errorMsg && (
+            {displayedError && (
               <div className="mt-4 p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] leading-relaxed">
-                {errorMsg}
+                {displayedError}
               </div>
             )}
 
@@ -210,10 +255,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSucce
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 rounded-xl bg-[#0D4A35] text-white text-sm font-semibold hover:bg-[#116145] disabled:opacity-60 transition-colors cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-[#0D4A35] text-white text-sm font-semibold hover:bg-[#116145] disabled:opacity-60 flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                 {loading
-                  ? 'Memproses...'
+                  ? loadingStep || 'Memproses...'
                   : mode === 'login'
                   ? 'Masuk'
                   : mode === 'register'
@@ -253,11 +299,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSucce
                   Belum punya akun?{' '}
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       setMode('register');
-                      setErrorMsg('');
+                      resetErrors();
                     }}
-                    className="font-semibold text-[#0D4A35] hover:underline cursor-pointer"
+                    className="font-semibold text-[#0D4A35] hover:underline disabled:opacity-50 cursor-pointer"
                   >
                     Daftar Gratis
                   </button>
@@ -267,12 +314,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode, onBack, onSucce
                   Sudah punya akun?{' '}
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       setMode('login');
-                      setErrorMsg('');
+                      resetErrors();
                       setResetSent(false);
                     }}
-                    className="font-semibold text-[#0D4A35] hover:underline cursor-pointer"
+                    className="font-semibold text-[#0D4A35] hover:underline disabled:opacity-50 cursor-pointer"
                   >
                     Masuk di sini
                   </button>
