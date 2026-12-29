@@ -1,0 +1,6 @@
+{
+  "name": "SOULERA — Platform SaaS UMKM Indonesia",
+  "description": "Bisnis lebih mudah, berkembang lebih cepat. Kelola POS/Kasir, Website Builder, Produk, Stok, Pelanggan, Laporan Bisnis, dan Langganan dalam satu platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

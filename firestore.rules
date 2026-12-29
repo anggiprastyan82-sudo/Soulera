@@ -1,0 +1,983 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Core Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNum(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isOptNum(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // Bootstrapped Admin Owner — strictly enforces email_verified == true to block spoofing
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/super_admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true && request.auth.token.email.lower() == 'anggiprastyan82@gmail.com')
+      );
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn() &&
+        isValidId(workspaceId) &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn() &&
+        isValidId(workspaceId) && (
+          isWorkspaceOwner(workspaceId) ||
+          (
+            exists(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid)) &&
+            get(/databases/$(database)/documents/workspace_members/$(workspaceId + '_' + request.auth.uid)).data.status == 'active'
+          )
+        );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'status', 'activeWorkspaceId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 200) &&
+        isStr(data.displayName, 1, 120) &&
+        isOptStr(data, 'photoURL', 250000) &&
+        data.role in ['super_admin', 'business_owner', 'staff'] &&
+        data.status in ['active', 'suspended'] &&
+        isOptStr(data, 'activeWorkspaceId', 128);
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'slug', 'subscriptionStatus']) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'slug', 'category', 'whatsapp', 'address', 'logoUrl',
+          'selectedServices', 'currentPlanId', 'currentPlanSlug', 'currentPlanName',
+          'subscriptionStatus', 'outletsCount', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        isStr(data.name, 1, 120) &&
+        isStr(data.slug, 2, 80) && data.slug.matches('^[a-z0-9\\-]+$') &&
+        isOptStr(data, 'category', 80) &&
+        isOptStr(data, 'whatsapp', 32) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'logoUrl', 250000) &&
+        (!('selectedServices' in data) || (data.selectedServices is list && data.selectedServices.size() <= 5 && (data.selectedServices.size() == 0 || data.selectedServices[0] is string))) &&
+        isOptStr(data, 'currentPlanId', 128) &&
+        isOptStr(data, 'currentPlanSlug', 80) &&
+        isOptStr(data, 'currentPlanName', 80) &&
+        data.subscriptionStatus in ['free', 'pending', 'active', 'expired', 'cancelled'] &&
+        isOptNum(data, 'outletsCount', 1, 500);
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'email', 'role', 'status']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'userId', 'email', 'displayName', 'role', 'permissions', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        isStr(data.id, 1, 260) &&
+        isValidId(data.workspaceId) &&
+        isOptStr(data, 'userId', 128) &&
+        isStr(data.email, 3, 200) &&
+        isOptStr(data, 'displayName', 120) &&
+        data.role in ['owner', 'staff'] &&
+        data.status in ['active', 'inactive'] &&
+        isOptStr(data, 'invitedBy', 128) &&
+        (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 20 && (data.permissions.size() == 0 || data.permissions[0] is string)));
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name', 'sellPrice', 'stock', 'isActive']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'sku', 'categoryId', 'categoryName',
+          'costPrice', 'sellPrice', 'stock', 'minStock', 'unit', 'imageUrl',
+          'description', 'isActive', 'hasVariants', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.name, 1, 160) &&
+        isOptStr(data, 'sku', 80) &&
+        isOptStr(data, 'categoryId', 128) &&
+        isOptStr(data, 'categoryName', 80) &&
+        isOptNum(data, 'costPrice', 0, 999999999) &&
+        isNum(data.sellPrice, 0, 999999999) &&
+        isNum(data.stock, 0, 9999999) &&
+        isOptNum(data, 'minStock', 0, 999999) &&
+        isOptStr(data, 'unit', 40) &&
+        isOptStr(data, 'imageUrl', 250000) &&
+        isOptStr(data, 'description', 600) &&
+        data.isActive is bool &&
+        isOptBool(data, 'hasVariants');
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'description', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.name, 1, 80) &&
+        isOptStr(data, 'description', 240) &&
+        isOptNum(data, 'sortOrder', 0, 99999);
+    }
+
+    function isValidVariant(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'productId', 'name', 'sellPrice', 'stock']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'productId', 'name', 'sku', 'costPrice', 'sellPrice', 'stock', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.productId) &&
+        isStr(data.name, 1, 100) &&
+        isOptStr(data, 'sku', 80) &&
+        isOptNum(data, 'costPrice', 0, 999999999) &&
+        isNum(data.sellPrice, 0, 999999999) &&
+        isNum(data.stock, 0, 9999999);
+    }
+
+    function isValidMovement(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'productId', 'type', 'quantity', 'previousStock', 'newStock', 'actorId']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'productId', 'productName', 'type', 'quantity', 'previousStock', 'newStock', 'note', 'referenceId', 'actorId', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.productId) &&
+        isOptStr(data, 'productName', 160) &&
+        data.type in ['in', 'out', 'adjustment', 'sale', 'opname'] &&
+        isNum(data.quantity, -9999999, 9999999) &&
+        isNum(data.previousStock, 0, 9999999) &&
+        isNum(data.newStock, 0, 9999999) &&
+        isOptStr(data, 'note', 300) &&
+        isOptStr(data, 'referenceId', 128) &&
+        isValidId(data.actorId);
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'receiptNumber', 'cashierId', 'subtotal', 'total', 'paymentMethod', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'receiptNumber', 'cashierId', 'cashierName', 'customerId',
+          'customerName', 'subtotal', 'discountAmount', 'taxRate', 'taxAmount', 'total',
+          'paymentMethod', 'paidAmount', 'changeAmount', 'status', 'itemCount',
+          'itemsSummary', 'notes', 'outletName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.receiptNumber, 1, 64) &&
+        isValidId(data.cashierId) &&
+        isOptStr(data, 'cashierName', 120) &&
+        isOptStr(data, 'customerId', 128) &&
+        isOptStr(data, 'customerName', 120) &&
+        isNum(data.subtotal, 0, 9999999999) &&
+        isOptNum(data, 'discountAmount', 0, 9999999999) &&
+        isOptNum(data, 'taxRate', 0, 100) &&
+        isOptNum(data, 'taxAmount', 0, 9999999999) &&
+        isNum(data.total, 0, 9999999999) &&
+        data.paymentMethod in ['cash', 'transfer', 'qris'] &&
+        isOptNum(data, 'paidAmount', 0, 9999999999) &&
+        isOptNum(data, 'changeAmount', 0, 9999999999) &&
+        data.status in ['completed', 'voided'] &&
+        isOptNum(data, 'itemCount', 0, 9999) &&
+        (!('itemsSummary' in data) || (data.itemsSummary is list && data.itemsSummary.size() <= 100 && (data.itemsSummary.size() == 0 || data.itemsSummary[0] is map))) &&
+        isOptStr(data, 'notes', 300) &&
+        isOptStr(data, 'outletName', 120);
+    }
+
+    function isValidTransactionItem(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'transactionId', 'productId', 'productName', 'unitPrice', 'quantity', 'lineTotal']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'transactionId', 'productId', 'productName', 'sku', 'costPrice', 'unitPrice', 'quantity', 'lineTotal', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.transactionId) &&
+        isValidId(data.productId) &&
+        isStr(data.productName, 1, 160) &&
+        isOptStr(data, 'sku', 80) &&
+        isOptNum(data, 'costPrice', 0, 999999999) &&
+        isNum(data.unitPrice, 0, 999999999) &&
+        isNum(data.quantity, 1, 999999) &&
+        isNum(data.lineTotal, 0, 9999999999);
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'phone', 'email', 'address', 'totalSpent', 'transactionCount', 'debtBalance', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.name, 1, 120) &&
+        isOptStr(data, 'phone', 40) &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'address', 300) &&
+        isOptNum(data, 'totalSpent', 0, 99999999999) &&
+        isOptNum(data, 'transactionCount', 0, 9999999) &&
+        isOptNum(data, 'debtBalance', 0, 99999999999) &&
+        isOptStr(data, 'notes', 300);
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'phone', 'email', 'address', 'payableBalance', 'totalPurchased', 'notes', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.name, 1, 120) &&
+        isOptStr(data, 'phone', 40) &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'address', 300) &&
+        isOptNum(data, 'payableBalance', 0, 99999999999) &&
+        isOptNum(data, 'totalPurchased', 0, 99999999999) &&
+        isOptStr(data, 'notes', 300);
+    }
+
+    function isValidOutlet(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'name', 'status']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'name', 'address', 'phone', 'isPrimary', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.name, 1, 120) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'phone', 40) &&
+        isOptBool(data, 'isPrimary') &&
+        data.status in ['active', 'inactive'];
+    }
+
+    function isValidWebsite(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'slug', 'isPublished', 'brandName']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'slug', 'isPublished', 'template', 'brandName', 'tagline',
+          'heroTitle', 'heroSubtitle', 'heroBannerUrl', 'logoUrl', 'primaryColor', 'accentColor',
+          'fontFamily', 'aboutTitle', 'aboutText', 'whatsapp', 'address', 'operatingHours',
+          'showCatalog', 'socialInstagram', 'publicCatalog', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.slug, 2, 80) && data.slug.matches('^[a-z0-9\\-]+$') &&
+        data.isPublished is bool &&
+        isOptStr(data, 'template', 60) &&
+        isStr(data.brandName, 1, 120) &&
+        isOptStr(data, 'tagline', 160) &&
+        isOptStr(data, 'heroTitle', 160) &&
+        isOptStr(data, 'heroSubtitle', 360) &&
+        isOptStr(data, 'heroBannerUrl', 250000) &&
+        isOptStr(data, 'logoUrl', 250000) &&
+        isOptStr(data, 'primaryColor', 24) &&
+        isOptStr(data, 'accentColor', 24) &&
+        isOptStr(data, 'fontFamily', 80) &&
+        isOptStr(data, 'aboutTitle', 120) &&
+        isOptStr(data, 'aboutText', 1200) &&
+        isOptStr(data, 'whatsapp', 32) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'operatingHours', 160) &&
+        isOptBool(data, 'showCatalog') &&
+        isOptStr(data, 'socialInstagram', 120) &&
+        (!('publicCatalog' in data) || (data.publicCatalog is list && data.publicCatalog.size() <= 60 && (data.publicCatalog.size() == 0 || data.publicCatalog[0] is map)));
+    }
+
+    function isValidWebsitePage(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'slug', 'title', 'isPublished']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'slug', 'title', 'content', 'isPublished', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.slug, 1, 80) &&
+        isStr(data.title, 1, 120) &&
+        isOptStr(data, 'content', 4000) &&
+        data.isPublished is bool &&
+        isOptNum(data, 'sortOrder', 0, 999);
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'monthlyPrice', 'yearlyPrice', 'status', 'showOnLanding', 'sortOrder']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'slug', 'description', 'monthlyPrice', 'yearlyPrice', 'promoPrice',
+          'promoLabel', 'promoActive', 'promoStart', 'promoEnd', 'color', 'icon', 'badge',
+          'isRecommended', 'showOnLanding', 'sortOrder', 'status', 'featureIds', 'limits',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isStr(data.name, 1, 80) &&
+        isStr(data.slug, 1, 80) && data.slug.matches('^[a-z0-9\\-]+$') &&
+        isOptStr(data, 'description', 320) &&
+        isNum(data.monthlyPrice, 0, 999999999) &&
+        isNum(data.yearlyPrice, 0, 999999999) &&
+        isOptNum(data, 'promoPrice', 0, 999999999) &&
+        isOptStr(data, 'promoLabel', 80) &&
+        isOptBool(data, 'promoActive') &&
+        isOptStr(data, 'promoStart', 40) &&
+        isOptStr(data, 'promoEnd', 40) &&
+        isOptStr(data, 'color', 32) &&
+        isOptStr(data, 'icon', 40) &&
+        isOptStr(data, 'badge', 60) &&
+        isOptBool(data, 'isRecommended') &&
+        data.showOnLanding is bool &&
+        isNum(data.sortOrder, 0, 9999) &&
+        data.status in ['draft', 'active', 'inactive', 'archived'] &&
+        (!('featureIds' in data) || (data.featureIds is list && data.featureIds.size() <= 100 && (data.featureIds.size() == 0 || data.featureIds[0] is string))) &&
+        (!('limits' in data) || data.limits is map);
+    }
+
+    function isValidFeature(data) {
+      return data.keys().hasAll(['id', 'key', 'label', 'isActive', 'sortOrder']) &&
+        data.keys().hasOnly(['id', 'key', 'label', 'description', 'category', 'sortOrder', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isStr(data.key, 1, 80) && data.key.matches('^[a-z0-9_]+$') &&
+        isStr(data.label, 1, 120) &&
+        isOptStr(data, 'description', 240) &&
+        isOptStr(data, 'category', 60) &&
+        isNum(data.sortOrder, 0, 9999) &&
+        data.isActive is bool;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['id', 'userId', 'workspaceId', 'packageId', 'billingPeriod', 'subscriptionStatus']) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'workspaceId', 'packageId', 'packageSnapshot', 'billingPeriod',
+          'subscriptionStatus', 'paymentId', 'startDate', 'endDate', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.packageId) &&
+        (!('packageSnapshot' in data) || data.packageSnapshot is map) &&
+        data.billingPeriod in ['monthly', 'yearly', 'lifetime'] &&
+        data.subscriptionStatus in ['free', 'pending', 'active', 'expired', 'cancelled'] &&
+        isOptStr(data, 'paymentId', 128) &&
+        isOptStr(data, 'startDate', 64) &&
+        isOptStr(data, 'endDate', 64);
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['id', 'invoiceNumber', 'userId', 'workspaceId', 'packageId', 'billingPeriod', 'totalAmount', 'paymentMethod', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'invoiceNumber', 'userId', 'userEmail', 'workspaceId', 'workspaceName',
+          'packageId', 'packageName', 'packageSnapshot', 'billingPeriod', 'amount',
+          'uniqueCode', 'totalAmount', 'paymentMethod', 'status', 'proofUrl', 'proofNote',
+          'adminNote', 'verifiedBy', 'verifiedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isStr(data.invoiceNumber, 1, 64) &&
+        isValidId(data.userId) &&
+        isOptStr(data, 'userEmail', 200) &&
+        isValidId(data.workspaceId) &&
+        isOptStr(data, 'workspaceName', 120) &&
+        isValidId(data.packageId) &&
+        isOptStr(data, 'packageName', 80) &&
+        (!('packageSnapshot' in data) || data.packageSnapshot is map) &&
+        data.billingPeriod in ['monthly', 'yearly'] &&
+        isOptNum(data, 'amount', 0, 999999999) &&
+        isOptNum(data, 'uniqueCode', 0, 9999) &&
+        isNum(data.totalAmount, 0, 999999999) &&
+        data.paymentMethod in ['bank_transfer', 'qris_manual'] &&
+        data.status in ['unpaid', 'waiting_verification', 'paid', 'rejected', 'expired'] &&
+        isOptStr(data, 'proofUrl', 250000) &&
+        isOptStr(data, 'proofNote', 300) &&
+        isOptStr(data, 'adminNote', 300) &&
+        isOptStr(data, 'verifiedBy', 128) &&
+        isOptStr(data, 'verifiedAt', 64);
+    }
+
+    function isValidProof(data) {
+      return data.keys().hasAll(['id', 'invoiceId', 'userId', 'workspaceId', 'proofUrl']) &&
+        data.keys().hasOnly(['id', 'invoiceId', 'userId', 'workspaceId', 'proofUrl', 'note', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.invoiceId) &&
+        isValidId(data.userId) &&
+        isValidId(data.workspaceId) &&
+        isStr(data.proofUrl, 5, 250000) &&
+        isOptStr(data, 'note', 300);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorId', 'action', 'targetType']) &&
+        data.keys().hasOnly(['id', 'actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'beforeData', 'afterData', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.actorId) &&
+        isOptStr(data, 'actorEmail', 200) &&
+        isStr(data.action, 1, 120) &&
+        isStr(data.targetType, 1, 80) &&
+        isOptStr(data, 'targetId', 128) &&
+        isOptStr(data, 'summary', 500) &&
+        (!('beforeData' in data) || data.beforeData is map) &&
+        (!('afterData' in data) || data.afterData is map);
+    }
+
+    function isValidBankAccount(data) {
+      return data.keys().hasAll(['id', 'bank_name', 'account_holder', 'account_number', 'is_active', 'is_default', 'display_order']) &&
+        data.keys().hasOnly([
+          'id', 'bank_name', 'account_holder', 'account_number', 'bank_logo_url',
+          'instructions', 'is_active', 'is_default', 'display_order', 'created_at', 'updated_at'
+        ]) &&
+        isValidId(data.id) &&
+        isStr(data.bank_name, 1, 80) &&
+        isStr(data.account_holder, 1, 120) &&
+        isStr(data.account_number, 3, 60) &&
+        isOptStr(data, 'bank_logo_url', 250000) &&
+        isOptStr(data, 'instructions', 600) &&
+        data.is_active is bool &&
+        data.is_default is bool &&
+        isNum(data.display_order, 0, 9999);
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'id', 'payment_id', 'user_id', 'user_name', 'user_email', 'workspace_id', 'workspace_name',
+          'plan_id', 'plan_name_snapshot', 'billing_period', 'amount', 'total_amount',
+          'payment_method', 'payment_proof_url', 'transfer_reference', 'status', 'submitted_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'payment_id', 'user_id', 'user_name', 'user_email', 'workspace_id', 'workspace_name',
+          'plan_id', 'plan_name_snapshot', 'package_snapshot', 'billing_period', 'amount', 'unique_code',
+          'total_amount', 'payment_method', 'bank_account_id', 'bank_snapshot', 'payment_proof_url',
+          'transfer_reference', 'status', 'submitted_at', 'verified_at', 'verified_by',
+          'rejection_reason', 'resubmitted_from', 'created_at', 'updated_at'
+        ]) &&
+        isValidId(data.id) &&
+        isStr(data.payment_id, 4, 64) &&
+        isValidId(data.user_id) &&
+        isStr(data.user_name, 1, 120) &&
+        isStr(data.user_email, 3, 200) &&
+        isValidId(data.workspace_id) &&
+        isStr(data.workspace_name, 1, 140) &&
+        isValidId(data.plan_id) &&
+        isStr(data.plan_name_snapshot, 1, 80) &&
+        (!('package_snapshot' in data) || data.package_snapshot is map) &&
+        data.billing_period in ['monthly', 'yearly'] &&
+        isNum(data.amount, 1, 999999999) &&
+        isOptNum(data, 'unique_code', 0, 9999) &&
+        isNum(data.total_amount, 1, 999999999) &&
+        data.payment_method in ['qris', 'bank_transfer'] &&
+        isOptStr(data, 'bank_account_id', 128) &&
+        (!('bank_snapshot' in data) || data.bank_snapshot is map) &&
+        isStr(data.payment_proof_url, 10, 250000) &&
+        isStr(data.transfer_reference, 2, 160) &&
+        data.status in ['PENDING', 'VERIFIED', 'REJECTED', 'EXPIRED'] &&
+        isStr(data.submitted_at, 8, 64) &&
+        isOptStr(data, 'verified_at', 64) &&
+        isOptStr(data, 'verified_by', 128) &&
+        isOptStr(data, 'rejection_reason', 400) &&
+        isOptStr(data, 'resubmitted_from', 128);
+    }
+
+    function isValidSubscriptionHistory(data) {
+      return data.keys().hasAll([
+          'id', 'user_id', 'workspace_id', 'subscription_id', 'plan_id', 'plan_name',
+          'billing_period', 'action', 'start_date'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'workspace_id', 'subscription_id', 'plan_id', 'plan_name',
+          'billing_period', 'payment_id', 'action', 'start_date', 'expiration_date',
+          'created_by', 'created_at'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.user_id) &&
+        isValidId(data.workspace_id) &&
+        isValidId(data.subscription_id) &&
+        isValidId(data.plan_id) &&
+        isStr(data.plan_name, 1, 80) &&
+        data.billing_period in ['monthly', 'yearly', 'lifetime'] &&
+        isOptStr(data, 'payment_id', 128) &&
+        data.action in ['activated', 'renewed', 'upgraded', 'expired', 'free_created'] &&
+        isStr(data.start_date, 8, 64) &&
+        isOptStr(data, 'expiration_date', 64) &&
+        isOptStr(data, 'created_by', 128);
+    }
+
+    // ---------- Health Check Document ----------
+    match /test/connection {
+      allow read: if false;
+    }
+
+    // ---------- Super Admin Registry (Locked) ----------
+    match /super_admins/{userId} {
+      allow get: if isValidId(userId) && (isSuperAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    // ---------- Users (Strict PII Isolation & Anti-Escalation) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(userId) && isSignedIn() &&
+        isValidUser(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        request.auth.uid == userId &&
+        incoming().status == 'active' &&
+        (
+          incoming().role == 'business_owner' ||
+          incoming().role == 'staff' ||
+          (incoming().role == 'super_admin' && isSuperAdmin())
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
+        isSuperAdmin() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'activeWorkspaceId', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- Workspaces ----------
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isSuperAdmin() || isWorkspaceMember(workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().ownerId == request.auth.uid);
+      allow create: if isValidId(workspaceId) && isSignedIn() &&
+        isValidWorkspace(incoming()) &&
+        incoming().id == workspaceId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().subscriptionStatus == 'free';
+      allow update: if isValidId(workspaceId) && isSignedIn() && isValidWorkspace(incoming()) && (
+        isSuperAdmin() ||
+        (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'slug', 'category', 'whatsapp', 'address', 'logoUrl',
+            'selectedServices', 'outletsCount', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- Workspace Members ----------
+    match /workspace_members/{memberId} {
+      allow get: if isValidId(memberId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        isWorkspaceOwner(existing().workspaceId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        isWorkspaceOwner(existing().workspaceId)
+      );
+      allow create: if isValidId(memberId) && isSignedIn() &&
+        isValidMember(incoming()) && (
+          isSuperAdmin() ||
+          isWorkspaceOwner(incoming().workspaceId)
+        );
+      allow update: if isValidId(memberId) && isSignedIn() &&
+        isValidMember(incoming()) && (
+          isSuperAdmin() ||
+          (
+            isWorkspaceOwner(existing().workspaceId) &&
+            incoming().workspaceId == existing().workspaceId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'permissions', 'status', 'userId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(memberId) && isSignedIn() && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ---------- Products (Unlimited per workspace) ----------
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(productId) && isSignedIn() &&
+        isValidProduct(incoming()) &&
+        incoming().id == productId &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(productId) && isSignedIn() && isValidProduct(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceMember(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'sku', 'categoryId', 'categoryName', 'costPrice', 'sellPrice',
+            'stock', 'minStock', 'unit', 'imageUrl', 'description', 'isActive',
+            'hasVariants', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(productId) && isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+    }
+
+    // ---------- Categories (Unlimited per workspace) ----------
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(categoryId) && isSignedIn() &&
+        isValidCategory(incoming()) &&
+        incoming().id == categoryId &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(categoryId) && isSignedIn() && isValidCategory(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceMember(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'sortOrder', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(categoryId) && isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+    }
+
+    // ---------- Product Variants ----------
+    match /product_variants/{variantId} {
+      allow get: if isValidId(variantId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(variantId) && isSignedIn() &&
+        isValidVariant(incoming()) &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(variantId) && isSignedIn() && isValidVariant(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceMember(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().productId == existing().productId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sku', 'costPrice', 'sellPrice', 'stock', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(variantId) && isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+    }
+
+    // ---------- Inventory Movements (Immutable Audit Ledger) ----------
+    match /inventory_movements/{movementId} {
+      allow get: if isValidId(movementId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(movementId) && isSignedIn() &&
+        isValidMovement(incoming()) &&
+        incoming().actorId == request.auth.uid &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ---------- POS Transactions ----------
+    match /transactions/{transactionId} {
+      allow get: if isValidId(transactionId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(transactionId) && isSignedIn() &&
+        isValidTransaction(incoming()) &&
+        incoming().id == transactionId &&
+        incoming().cashierId == request.auth.uid &&
+        incoming().status == 'completed' &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(transactionId) && isSignedIn() && isValidTransaction(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceOwner(existing().workspaceId) &&
+          existing().status == 'completed' &&
+          incoming().status == 'voided' &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- POS Transaction Items ----------
+    match /transaction_items/{itemId} {
+      allow get: if isValidId(itemId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(itemId) && isSignedIn() &&
+        isValidTransactionItem(incoming()) &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ---------- Customers (Pro/Business) ----------
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(customerId) && isSignedIn() &&
+        isValidCustomer(incoming()) &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(customerId) && isSignedIn() && isValidCustomer(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceMember(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'totalSpent', 'transactionCount', 'debtBalance', 'notes', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(customerId) && isSignedIn() && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ---------- Suppliers (Pro/Business) ----------
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(supplierId) && isSignedIn() &&
+        isValidSupplier(incoming()) &&
+        isWorkspaceMember(incoming().workspaceId);
+      allow update: if isValidId(supplierId) && isSignedIn() && isValidSupplier(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceMember(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'address', 'payableBalance', 'totalPurchased', 'notes', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(supplierId) && isSignedIn() && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ---------- Outlets (Multi-outlet Business) ----------
+    match /outlets/{outletId} {
+      allow get: if isValidId(outletId) && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if isSignedIn() && (isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(outletId) && isSignedIn() &&
+        isValidOutlet(incoming()) &&
+        isWorkspaceOwner(incoming().workspaceId);
+      allow update: if isValidId(outletId) && isSignedIn() && isValidOutlet(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceOwner(existing().workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'isPrimary', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(outletId) && isSignedIn() && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ---------- Websites (Public read ONLY when isPublished == true) ----------
+    match /websites/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (
+        existing().isPublished == true ||
+        isSuperAdmin() ||
+        isWorkspaceMember(workspaceId)
+      );
+      allow list: if existing().isPublished == true || isSuperAdmin() || (isSignedIn() && isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(workspaceId) && isSignedIn() &&
+        isValidWebsite(incoming()) &&
+        incoming().id == workspaceId &&
+        incoming().workspaceId == workspaceId &&
+        isWorkspaceOwner(workspaceId);
+      allow update: if isValidId(workspaceId) && isSignedIn() && isValidWebsite(incoming()) && (
+        isSuperAdmin() ||
+        (
+          isWorkspaceOwner(workspaceId) &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'isPublished', 'template', 'brandName', 'tagline', 'heroTitle',
+            'heroSubtitle', 'heroBannerUrl', 'logoUrl', 'primaryColor', 'accentColor',
+            'fontFamily', 'aboutTitle', 'aboutText', 'whatsapp', 'address',
+            'operatingHours', 'showCatalog', 'socialInstagram', 'publicCatalog', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /website_pages/{pageId} {
+      allow get: if isValidId(pageId) && (existing().isPublished == true || isSuperAdmin() || isWorkspaceMember(existing().workspaceId));
+      allow list: if existing().isPublished == true || isSuperAdmin() || (isSignedIn() && isWorkspaceMember(existing().workspaceId));
+      allow create: if isValidId(pageId) && isSignedIn() && isValidWebsitePage(incoming()) && (isSuperAdmin() || isWorkspaceOwner(incoming().workspaceId));
+      allow update: if isValidId(pageId) && isSignedIn() && isValidWebsitePage(incoming()) && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+      allow delete: if isValidId(pageId) && isSignedIn() && (isSuperAdmin() || isWorkspaceOwner(existing().workspaceId));
+    }
+
+    // ---------- Dynamic Subscription Plans & Features (Public Read, Super Admin Write) ----------
+    match /subscription_plans/{planId} {
+      allow get: if isValidId(planId) && (isSuperAdmin() || existing().status == 'active' || existing().status == 'archived');
+      allow list: if isSuperAdmin() || existing().status == 'active';
+      allow create: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming());
+      allow update: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming());
+      allow delete: if isValidId(planId) && isSuperAdmin();
+    }
+
+    match /subscription_features/{featureId} {
+      allow get: if isValidId(featureId);
+      allow list: if true;
+      allow create: if isValidId(featureId) && isSuperAdmin() && isValidFeature(incoming());
+      allow update: if isValidId(featureId) && isSuperAdmin() && isValidFeature(incoming());
+      allow delete: if isValidId(featureId) && isSuperAdmin();
+    }
+
+    // ---------- Subscriptions (Free self-assign on onboarding; paid ONLY by super_admin) ----------
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        isWorkspaceOwner(existing().workspaceId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        isWorkspaceOwner(existing().workspaceId)
+      );
+      allow create: if isValidId(subscriptionId) && isSignedIn() && isValidSubscription(incoming()) && (
+        isSuperAdmin() ||
+        (
+          incoming().userId == request.auth.uid &&
+          incoming().subscriptionStatus == 'free' &&
+          incoming().packageId == 'free' &&
+          isWorkspaceOwner(incoming().workspaceId)
+        )
+      );
+      allow update: if isValidId(subscriptionId) && isSignedIn() && isValidSubscription(incoming()) && isSuperAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- Invoices (Strict Verification Flow) ----------
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid ||
+        isWorkspaceOwner(existing().workspaceId)
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        existing().userId == request.auth.uid
+      );
+      allow create: if isValidId(invoiceId) && isSignedIn() &&
+        isValidInvoice(incoming()) &&
+        incoming().id == invoiceId &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'unpaid' &&
+        !('verifiedBy' in incoming()) &&
+        isWorkspaceOwner(incoming().workspaceId);
+      allow update: if isValidId(invoiceId) && isSignedIn() && isValidInvoice(incoming()) && (
+        isSuperAdmin() ||
+        (
+          existing().userId == request.auth.uid &&
+          existing().status in ['unpaid', 'rejected'] &&
+          incoming().status == 'waiting_verification' &&
+          incoming().userId == existing().userId &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().packageId == existing().packageId &&
+          incoming().totalAmount == existing().totalAmount &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'proofUrl', 'proofNote', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- Payment Proofs ----------
+    match /payment_proofs/{proofId} {
+      allow get: if isValidId(proofId) && isSignedIn() && (isSuperAdmin() || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().userId == request.auth.uid);
+      allow create: if isValidId(proofId) && isSignedIn() &&
+        isValidProof(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        isWorkspaceOwner(incoming().workspaceId);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ---------- Payment Settings (Readable by signed-in checkout, Write ONLY super_admin) ----------
+    match /payment_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isSuperAdmin();
+      allow write: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // ---------- Platform Settings (Public Landing Copy, Write ONLY super_admin) ----------
+    match /platform_settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'landing' || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow write: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // ---------- Package History & Audit Logs (Immutable, Super Admin Only) ----------
+    match /package_history/{historyId} {
+      allow read: if isSuperAdmin();
+      allow create: if isValidId(historyId) && isSuperAdmin() && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow create: if isValidId(logId) && isSignedIn() && isValidAuditLog(incoming()) && incoming().actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---------- Notifications ----------
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (isSuperAdmin() || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().userId == request.auth.uid);
+      allow create: if isValidId(notifId) && isSuperAdmin();
+      allow update: if isValidId(notifId) && isSignedIn() && (
+        isSuperAdmin() ||
+        (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // ---------- Bank Accounts (Managed by super_admin; active accounts readable at checkout) ----------
+    match /bank_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isSignedIn() && (isSuperAdmin() || existing().is_active == true);
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().is_active == true);
+      allow create: if isValidId(accountId) && isSuperAdmin() && isValidBankAccount(incoming()) && incoming().id == accountId;
+      allow update: if isValidId(accountId) && isSuperAdmin() && isValidBankAccount(incoming()) && incoming().id == accountId;
+      allow delete: if isValidId(accountId) && isSuperAdmin();
+    }
+
+    // ---------- Payments (Customer creates PENDING only; Super Admin verifies atomically once) ----------
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (isSuperAdmin() || existing().user_id == request.auth.uid);
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().user_id == request.auth.uid);
+      allow create: if isValidId(paymentId) && isSignedIn() &&
+        isValidPayment(incoming()) &&
+        incoming().id == paymentId &&
+        incoming().user_id == request.auth.uid &&
+        incoming().status == 'PENDING' &&
+        !('verified_by' in incoming()) &&
+        !('verified_at' in incoming()) &&
+        isWorkspaceOwner(incoming().workspace_id);
+      allow update: if isValidId(paymentId) && isSignedIn() &&
+        isValidPayment(incoming()) &&
+        isSuperAdmin() &&
+        existing().status == 'PENDING' &&
+        incoming().status in ['VERIFIED', 'REJECTED', 'EXPIRED'] &&
+        incoming().user_id == existing().user_id &&
+        incoming().workspace_id == existing().workspace_id &&
+        incoming().plan_id == existing().plan_id &&
+        incoming().total_amount == existing().total_amount &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verified_at', 'verified_by', 'rejection_reason', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // ---------- Subscription History (Immutable Audit Trail) ----------
+    match /subscription_history/{historyId} {
+      allow get: if isValidId(historyId) && isSignedIn() && (
+        isSuperAdmin() ||
+        existing().user_id == request.auth.uid ||
+        isWorkspaceOwner(existing().workspace_id)
+      );
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().user_id == request.auth.uid);
+      allow create: if isValidId(historyId) && isSignedIn() &&
+        isValidSubscriptionHistory(incoming()) && (
+          isSuperAdmin() || (
+            incoming().user_id == request.auth.uid &&
+            incoming().action == 'free_created' &&
+            incoming().plan_id == 'free' &&
+            isWorkspaceOwner(incoming().workspace_id)
+          )
+        );
+      allow update, delete: if false;
+    }
+  }
+}
